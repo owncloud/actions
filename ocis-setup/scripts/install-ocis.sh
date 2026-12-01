@@ -5,10 +5,7 @@ set -euo pipefail
 VERSION="${OCIS_VERSION:-latest}"
 
 if [[ "$VERSION" == "latest" ]]; then
-  AUTH_HEADER=()
-  [[ -n "${GITHUB_TOKEN:-}" ]] && AUTH_HEADER=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
-  VERSION=$(curl -sf "${AUTH_HEADER[@]}" https://api.github.com/repos/owncloud/ocis/releases/latest \
-    | jq -r '.tag_name | ltrimstr("v")')
+  VERSION=$("$(dirname "$0")/resolve-latest-version.sh")
 fi
 
 # Write resolved version so install-wrapper.sh uses the same tag without a second API call.

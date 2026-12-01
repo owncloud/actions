@@ -146,7 +146,8 @@ if [[ "${TIKA_ENABLED:-false}" == "true" ]]; then
   SERVER_ENV[SEARCH_EXTRACTOR_CS3SOURCE_INSECURE]="true"
 fi
 
-# Shift all service ports by an offset (used when running a secondary oCIS instance alongside the primary)
+# Shift all service ports by an offset (used when running a secondary oCIS instance alongside the primary).
+# New SERVER_ENV port keys must end in _ADDR, _ADDRESS, or _PORT for this loop to find them.
 if [[ -n "${DEBUG_PORT_OFFSET:-}" && "${DEBUG_PORT_OFFSET}" != "0" ]]; then
   for key in "${!SERVER_ENV[@]}"; do
     val="${SERVER_ENV[$key]}"
@@ -163,17 +164,20 @@ if [[ -n "${DEBUG_PORT_OFFSET:-}" && "${DEBUG_PORT_OFFSET}" != "0" ]]; then
   done
 fi
 
-# Derive endpoints from their (possibly offset-shifted) addresses rather than hardcoding them
+# Extra env vars from JSON input — jq outputs KEY\x01VALUE entries, NUL-terminated
+# (SOH between key/value, NUL between entries: safe against spaces AND newlines in values)
+if [[ -n "${EXTRA_SERVER_ENV:-}" && "${EXTRA_SERVER_ENV}" != "{}" ]]; then
+  while IFS=$'\x01' read -r -d '' key val; do
+    [[ -n "$key" ]] && SERVER_ENV["$key"]="$val"
+  done < <(echo "$EXTRA_SERVER_ENV" | jq -j 'to_entries[] | .key + "\u0001" + (.value | tostring) + "\u0000"')
+fi
+
+# Derive endpoints from their (possibly offset-shifted or extra-server-env-overridden) addresses
+# rather than hardcoding them — must run after the extra-server-env merge above so an override
+# of THUMBNAILS_HTTP_ADDR/IDM_LDAPS_ADDR is reflected here too.
 SERVER_ENV[THUMBNAILS_DATA_ENDPOINT]="http://127.0.0.1:${SERVER_ENV[THUMBNAILS_HTTP_ADDR]##*:}/thumbnails/data"
 # OCIS_LDAP_URI fans out to graph/groups/auth-basic/users/idp (each reads OCIS_LDAP_URI;<SVC>_LDAP_URI)
 SERVER_ENV[OCIS_LDAP_URI]="ldaps://localhost:${SERVER_ENV[IDM_LDAPS_ADDR]##*:}"
-
-# Extra env vars from JSON input — jq outputs KEY\x01VALUE lines (SOH as delimiter: safe against spaces/newlines in values)
-if [[ -n "${EXTRA_SERVER_ENV:-}" && "${EXTRA_SERVER_ENV}" != "{}" ]]; then
-  while IFS=$'\x01' read -r key val; do
-    [[ -n "$key" ]] && SERVER_ENV["$key"]="$val"
-  done < <(echo "$EXTRA_SERVER_ENV" | jq -r 'to_entries[] | .key + "" + (.value | tostring)')
-fi
 
 DIRECT_MODE=false
 if [[ "${KEYCLOAK_ENABLED:-false}" == "true" ]]; then
@@ -208,7 +212,7 @@ if [[ "$DIRECT_MODE" == "true" ]]; then
   echo "Starting oCIS server (direct mode)..."
   env "${ENV_ARGS[@]}" ocis server > "$LOG_FILE" 2>&1 &
 else
-  WRAPPER_PORT=$((${DEBUG_PORT_OFFSET:-0} + 5200))
+  WRAPPER_PORT=$((DEBUG_PORT_OFFSET + 5200))
   echo "WRAPPER_PORT=${WRAPPER_PORT}" >> "$GITHUB_ENV"
   echo "Starting ociswrapper + oCIS server on port ${WRAPPER_PORT}..."
   env "${ENV_ARGS[@]}" ociswrapper serve \

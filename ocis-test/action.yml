@@ -26,6 +26,18 @@ inputs:
     description: Include remote.php expected failures (WITH_REMOTE_PHP)
     required: false
     default: "false"
+  wrapper-url:
+    description: ociswrapper base URL (OCIS_WRAPPER_URL); wire in ocis-setup's wrapper-url output when debug-port-offset shifted it off the default
+    required: false
+    default: http://localhost:5200
+  wopi-port:
+    description: WOPI source port for the WOPI validator suites; wire in ocis-setup's wopi-port output when debug-port-offset shifted it off the default. Falls back to the ambient WOPI_PORT env var exported by ocis-setup when omitted
+    required: false
+    default: ""
+  cs3api-endpoint:
+    description: cs3api-validator endpoint (host:port); wire in the offset-shifted gateway address when debug-port-offset was used
+    required: false
+    default: localhost:9142
 
 runs:
   using: composite
@@ -46,9 +58,15 @@ runs:
         echo "LITMUS_SPACE_ID=${SPACE_ID}" >> "$GITHUB_ENV"
         echo "Space ID: ${SPACE_ID}"
 
-        # Create test folder as einstein (requires ocis-setup to have run with demo-users: true)
-        curl -sk --fail -ueinstein:relativity -X MKCOL \
-          "${OCIS_URL}/remote.php/webdav/litmus_folder" > /dev/null
+        # Create test folder as einstein (requires ocis-setup to have run with demo-users: true).
+        # Tolerate 405 (folder already exists, e.g. on a step retry) — fail loudly on anything
+        # else, such as a 401 from a missing einstein user.
+        MKCOL_STATUS=$(curl -sk -o /dev/null -w "%{http_code}" -ueinstein:relativity -X MKCOL \
+          "${OCIS_URL}/remote.php/webdav/litmus_folder")
+        if [[ "$MKCOL_STATUS" != 2* && "$MKCOL_STATUS" != "405" ]]; then
+          echo "MKCOL litmus_folder failed with HTTP ${MKCOL_STATUS}" >&2
+          exit 1
+        fi
 
         # Share einstein's folder with admin
         SHARE_RESP=$(curl -sk --fail -ueinstein:relativity \
@@ -75,7 +93,6 @@ runs:
         OCIS_URL: ${{ inputs.ocis-url }}
         LITMUS_SPACE_ID: ${{ env.LITMUS_SPACE_ID }}
       run: |
-        BASE="${OCIS_URL}"
         LITMUS_IMAGE="owncloudci/litmus@sha256:e44053de2d47d44aedfe9b3db6f0000188b886f4be1a3c052e66ef3f635d2a17"
         FAILED=()
 
@@ -90,11 +107,11 @@ runs:
             "$LITMUS_IMAGE" || FAILED+=("$name")
         }
 
-        run_litmus "old-endpoint"    "${BASE}/remote.php/webdav"
-        run_litmus "new-endpoint"    "${BASE}/remote.php/dav/files/admin"
-        run_litmus "new-shared"      "${BASE}/remote.php/dav/files/admin/Shares/litmus_folder/"
-        run_litmus "old-shared"      "${BASE}/remote.php/webdav/Shares/litmus_folder/"
-        run_litmus "spaces-endpoint" "${BASE}/remote.php/dav/spaces/${LITMUS_SPACE_ID}"
+        run_litmus "old-endpoint"    "${OCIS_URL}/remote.php/webdav"
+        run_litmus "new-endpoint"    "${OCIS_URL}/remote.php/dav/files/admin"
+        run_litmus "new-shared"      "${OCIS_URL}/remote.php/dav/files/admin/Shares/litmus_folder/"
+        run_litmus "old-shared"      "${OCIS_URL}/remote.php/webdav/Shares/litmus_folder/"
+        run_litmus "spaces-endpoint" "${OCIS_URL}/remote.php/dav/spaces/${LITMUS_SPACE_ID}"
 
         if [[ ${#FAILED[@]} -gt 0 ]]; then
           echo "Failed litmus endpoints: ${FAILED[*]}"
@@ -108,12 +125,14 @@ runs:
     - name: Run cs3api validator
       if: inputs.suite == 'cs3api'
       shell: bash
+      env:
+        CS3API_ENDPOINT: ${{ inputs.cs3api-endpoint }}
       run: |
         docker run --rm --network host \
           --entrypoint /usr/bin/cs3api-validator \
           owncloud/cs3api-validator:0.2.1 \
           /var/lib/cs3api-validator \
-          --endpoint="localhost:9142"
+          --endpoint="${CS3API_ENDPOINT}"
 
     # =========================================================================
     # WOPI validator tests (suite: wopi-builtin or wopi-cs3)
@@ -124,6 +143,7 @@ runs:
       env:
         OCIS_URL: ${{ inputs.ocis-url }}
         SUITE: ${{ inputs.suite }}
+        WOPI_PORT_INPUT: ${{ inputs.wopi-port }}
       run: | # zizmor: ignore[github-env] WOPI_* values come from our own oCIS test instance
         # ADMIN_LOGIN / ADMIN_PASSWORD are exported by ocis-setup
         # Upload test file; capture response headers for file ID
@@ -155,8 +175,9 @@ runs:
           echo "WARNING: unrecognized APP_URL format: $APP_URL" >&2
         fi
 
-        # WOPI_PORT is exported by ocis-setup (9320 for fakeoffice/builtin, 9300 for cs3-wopi)
-        WOPI_SRC="http://localhost:${WOPI_PORT}/wopi/files/${FILE_ID_ENC}"
+        # Explicit input takes precedence so a secondary instance isn't stuck on
+        # the ambient WOPI_PORT env var ocis-setup exports for the primary.
+        WOPI_SRC="http://localhost:${WOPI_PORT_INPUT:-$WOPI_PORT}/wopi/files/${FILE_ID_ENC}"
         echo "WOPI_SRC=${WOPI_SRC}"
 
         echo "WOPI_ACCESS_TOKEN=${ACCESS_TOKEN}" >> "$GITHUB_ENV"
@@ -228,7 +249,7 @@ runs:
       env:
         BEHAT_SUITES: ${{ inputs.suite }}
         TEST_SERVER_URL: ${{ inputs.ocis-url }}
-        OCIS_WRAPPER_URL: http://localhost:5200
+        OCIS_WRAPPER_URL: ${{ inputs.wrapper-url }}
         ACCEPTANCE_TEST_TYPE: ${{ inputs.acceptance-test-type }}
         WITH_REMOTE_PHP: ${{ inputs.with-remote-php }}
         EXPECTED_FAILURES_FILE: ${{ inputs.expected-failures-file != '' && inputs.expected-failures-file || env.EXPECTED_FAILURES_AUTO }}
@@ -236,6 +257,7 @@ runs:
         UPLOAD_DELETE_WAIT_TIME: "0"
         EMAIL_HOST: localhost
         EMAIL_PORT: "8025"
-        # Filter tags mirror run-github.py logic
-        BEHAT_FILTER_TAGS: ${{ inputs.acceptance-test-type == 'core-api' && '~@skipOnGraph&&~@skipOnOcis-OCIS-Storage' || '~@skip&&~@skipOnGraph&&~@skipOnOcis-OCIS-Storage' }}
+        # Explicit for both types rather than relying on run.sh's implicit ~@skip
+        # safety-net, which upstream's core-api branch depends on instead.
+        BEHAT_FILTER_TAGS: "~@skip&&~@skipOnGraph&&~@skipOnOcis-OCIS-Storage"
       run: make test-acceptance-api

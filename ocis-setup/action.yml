@@ -115,12 +115,21 @@ outputs:
   wopi-url:
     description: WOPI source base URL (http://localhost:PORT); only set when collaboration-apps is non-empty
     value: ${{ steps.wopi-url.outputs.wopi-url }}
+  wopi-port:
+    description: WOPI source port, accounting for debug-port-offset; wire into ocis-test's wopi-port input when running a secondary instance. Only set when collaboration-apps is non-empty
+    value: ${{ steps.wopi-url.outputs.wopi-port }}
   wrapper-url:
     description: ociswrapper base URL (http://localhost:PORT), accounting for debug-port-offset; only set when wrapper=true and keycloak=false
     value: ${{ steps.wrapper-url.outputs.wrapper-url }}
   keycloak-domain:
     description: Keycloak domain (host:port); only set when keycloak=true
     value: localhost:8443
+  keycloak-cert:
+    description: Path to the Keycloak TLS cert (also exported as $KEYCLOAK_CERT); use this output instead of the ambient env var when running a second ocis-setup instance in the same job, to avoid inheriting the first instance's cert path
+    value: ${{ steps.start-keycloak.outputs.keycloak-cert }}
+  ocis-cert:
+    description: Path to the oCIS self-signed TLS cert (also exported as $OCIS_CERT); use this output instead of the ambient env var when running a second ocis-setup instance in the same job, to avoid inheriting the first instance's cert path
+    value: ${{ steps.trust-ocis-cert.outputs.ocis-cert }}
 
 runs:
   using: composite
@@ -136,16 +145,16 @@ runs:
         path: ocis/bin
 
     - name: Download ociswrapper artifact
-      if: inputs.ociswrapper-artifact != '' && inputs.wrapper != 'false'
+      if: inputs.ociswrapper-artifact != '' && inputs.wrapper != 'false' && inputs.keycloak != 'true'
       uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
       with:
         name: ${{ inputs.ociswrapper-artifact }}
-        path: /usr/local/bin
+        path: ${{ runner.temp }}/ociswrapper-artifact
 
-    - name: Mark ociswrapper executable
-      if: inputs.ociswrapper-artifact != '' && inputs.wrapper != 'false'
+    - name: Install ociswrapper artifact
+      if: inputs.ociswrapper-artifact != '' && inputs.wrapper != 'false' && inputs.keycloak != 'true'
       shell: bash
-      run: chmod +x /usr/local/bin/ociswrapper
+      run: sudo install -m 0755 "${RUNNER_TEMP}/ociswrapper-artifact/ociswrapper" /usr/local/bin/ociswrapper
 
     # -------------------------------------------------------------------------
     # 1. Install oCIS binary (skip when a pre-built binary is provided)
@@ -154,7 +163,7 @@ runs:
       shell: bash
       run: |
         sudo apt-get update -qq
-        sudo NEEDRESTART_MODE=a apt-get install -y libvips42t64
+        sudo NEEDRESTART_MODE=a apt-get install -y libvips42t64 || sudo NEEDRESTART_MODE=a apt-get install -y libvips42
 
     - name: Install oCIS binary from release
       if: inputs.ocis-binary == '' && inputs.ocis-binary-artifact == ''
@@ -184,7 +193,7 @@ runs:
     # 2. Build ociswrapper (only when using ociswrapper mode)
     # -------------------------------------------------------------------------
     - name: Build ociswrapper from source (when using release binary)
-      if: inputs.ocis-binary == '' && inputs.ocis-binary-artifact == '' && inputs.wrapper != 'false' && inputs.keycloak != 'true'
+      if: inputs.ocis-binary == '' && inputs.ocis-binary-artifact == '' && inputs.ociswrapper-artifact == '' && inputs.wrapper != 'false' && inputs.keycloak != 'true'
       shell: bash
       env:
         OCIS_VERSION: ${{ inputs.ocis-version }}
@@ -208,12 +217,14 @@ runs:
     # 3. Optional services
     # -------------------------------------------------------------------------
     - name: Start Keycloak stack
+      id: start-keycloak
       if: inputs.keycloak == 'true'
       shell: bash
       working-directory: ${{ github.workspace }}
       env:
         OCIS_URL: ${{ inputs.ocis-url }}
         REALM_DIST: ${{ inputs.keycloak-realm-file }}
+        ACTION_PATH: ${{ github.action_path }}
       run: | # zizmor: ignore[github-env] KEYCLOAK_CERT is a local path from $(pwd)
         # Start Postgres early so its pull/boot overlaps with cert generation
         docker run -d --name postgres --network host \
@@ -232,14 +243,9 @@ runs:
           -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1'
         chmod -R 777 keycloak-certs
 
-        # Patch realm file: replace placeholder domains with the actual oCIS URL.
-        # Realm dist files use either the Docker Compose hostname (ocis-server:9200)
-        # or localhost:9200 for their client redirect URIs; rewrite both so the
-        # imported realm matches wherever oCIS is actually served (e.g. 127.0.0.1:9200
-        # for e2e). Rewriting localhost is a no-op when OCIS_URL is already localhost.
-        sed -e "s|https://ocis-server:9200|${OCIS_URL}|g" \
-            -e "s|https://localhost:9200|${OCIS_URL}|g" \
-            "${REALM_DIST}" > /tmp/ocis-realm.json
+        # Rewrite any placeholder domain (Docker Compose hostname, localhost, etc.)
+        # in the realm file to the actual oCIS URL (no-op when already localhost).
+        "${ACTION_PATH}/scripts/rewrite-ocis-url.sh" "${REALM_DIST}" /tmp/ocis-realm.json
 
         timeout 30 bash -c 'until docker exec postgres pg_isready -U keycloak; do sleep 1; done'
 
@@ -271,6 +277,7 @@ runs:
         sudo cp keycloak-certs/keycloakcrt.pem /usr/local/share/ca-certificates/keycloak.crt
         sudo update-ca-certificates
         echo "KEYCLOAK_CERT=$(pwd)/keycloak-certs/keycloakcrt.pem" >> "$GITHUB_ENV"
+        echo "keycloak-cert=$(pwd)/keycloak-certs/keycloakcrt.pem" >> "$GITHUB_OUTPUT"
 
     - name: Start optional services
       if: inputs.email == 'true' || inputs.antivirus == 'true' || inputs.tika == 'true'
@@ -305,13 +312,19 @@ runs:
     # -------------------------------------------------------------------------
     # 4. Install test-runner dependencies (skipped for secondary instances)
     # -------------------------------------------------------------------------
+    - name: Resolve runner image version
+      if: inputs.skip-test-runner-setup != 'true'
+      id: runner-image
+      shell: bash
+      run: echo "version=${ImageVersion:-}" >> "$GITHUB_OUTPUT"
+
     - name: Cache libcurl 8.12.0
       if: inputs.skip-test-runner-setup != 'true'
       id: cache-libcurl
       uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
       with:
         path: /opt/libcurl
-        key: libcurl-8.12.0-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageVersion }}
+        key: libcurl-8.12.0-${{ runner.os }}-${{ runner.arch }}-${{ steps.runner-image.outputs.version }}
 
     - name: Install libcurl 8.12.0 build dependencies
       if: inputs.skip-test-runner-setup != 'true' && steps.cache-libcurl.outputs.cache-hit != 'true'
@@ -326,7 +339,8 @@ runs:
       shell: bash
       run: |
         cd /tmp
-        curl -sLO https://curl.se/download/curl-8.12.0.tar.gz
+        curl -fsSLO https://curl.se/download/curl-8.12.0.tar.gz
+        echo "b72ec874e403c90462dc3019c5b24cc3cdd895247402bf23893b3b59419353bc  curl-8.12.0.tar.gz" | sha256sum -c
         tar xzf curl-8.12.0.tar.gz
         cd curl-8.12.0
         ./configure --with-ssl --with-zlib --with-nghttp2 --prefix=/opt/libcurl \
@@ -403,19 +417,21 @@ runs:
     # 8. Patch web UI config (rewrite Docker Compose hostname to CI host)
     # -------------------------------------------------------------------------
     - name: Patch web UI config
+      id: patch-web-ui-config
       if: inputs.web-ui-config != ''
       shell: bash
       env:
         OCIS_URL: ${{ inputs.ocis-url }}
         OCIS_CONFIG_DIR: ${{ inputs.ocis-config-dir }}
         WEB_UI_CONFIG_SRC: ${{ inputs.web-ui-config }}
-      run: | # zizmor: ignore[github-env] WEB_UI_CONFIG_FILE is a local path
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
         CONFIG_DIR="${OCIS_CONFIG_DIR:-${HOME}/.ocis/config}"
         mkdir -p "$CONFIG_DIR"
-        sed "s|https://ocis-server:9200|${OCIS_URL}|g" \
+        "${ACTION_PATH}/scripts/rewrite-ocis-url.sh" \
           "${GITHUB_WORKSPACE}/${WEB_UI_CONFIG_SRC}" \
-          > "${CONFIG_DIR}/web-ui-config.json"
-        echo "WEB_UI_CONFIG_FILE=${CONFIG_DIR}/web-ui-config.json" >> "$GITHUB_ENV"
+          "${CONFIG_DIR}/web-ui-config.json"
+        echo "web-ui-config-file=${CONFIG_DIR}/web-ui-config.json" >> "$GITHUB_OUTPUT"
 
     # -------------------------------------------------------------------------
     # 8b. Pre-start WOPI apps that require discovery before oCIS boots
@@ -471,6 +487,16 @@ runs:
     # -------------------------------------------------------------------------
     # 9. Start oCIS via ociswrapper (or directly when wrapper: false)
     # -------------------------------------------------------------------------
+    - name: Sanitize debug-port-offset
+      id: debug-port-offset
+      shell: bash
+      env:
+        DEBUG_PORT_OFFSET_INPUT: ${{ inputs.debug-port-offset }}
+      run: |
+        OFFSET="$DEBUG_PORT_OFFSET_INPUT"
+        [[ "$OFFSET" =~ ^[0-9]+$ ]] || OFFSET=0
+        echo "offset=${OFFSET}" >> "$GITHUB_OUTPUT"
+
     - name: Start oCIS
       shell: bash
       env:
@@ -487,7 +513,8 @@ runs:
         OCIS_CONFIG_DIR_INPUT: ${{ inputs.ocis-config-dir }}
         PID_FILE: ${{ inputs.pid-file }}
         LOG_FILE: ${{ inputs.log-file }}
-        DEBUG_PORT_OFFSET: ${{ inputs.debug-port-offset }}
+        DEBUG_PORT_OFFSET: ${{ steps.debug-port-offset.outputs.offset }}
+        WEB_UI_CONFIG_FILE: ${{ steps.patch-web-ui-config.outputs.web-ui-config-file }}
       run: ${{ github.action_path }}/scripts/start-ocis.sh
 
     - name: Set wrapper-url output
@@ -533,6 +560,7 @@ runs:
     # curl (API tests) and Playwright (e2e) can reach oCIS without --insecure.
     # Exports OCIS_CERT for NODE_EXTRA_CA_CERTS in e2e runners.
     - name: Trust oCIS self-signed cert
+      id: trust-ocis-cert
       shell: bash
       env:
         OCIS_CONFIG_DIR: ${{ inputs.ocis-config-dir }}
@@ -544,6 +572,7 @@ runs:
           sudo update-ca-certificates
         fi
         echo "OCIS_CERT=$CERT" >> "$GITHUB_ENV"
+        echo "ocis-cert=$CERT" >> "$GITHUB_OUTPUT"
 
     # -------------------------------------------------------------------------
     # 12. Start fakeoffice (non-cs3-wopi path) + wait for all discovery endpoints
@@ -592,7 +621,7 @@ runs:
         OCIS_URL: ${{ inputs.ocis-url }}
         OCIS_CONFIG_DIR_INPUT: ${{ inputs.ocis-config-dir }}
         ACTION_PATH: ${{ github.action_path }}
-        DEBUG_PORT_OFFSET: ${{ inputs.debug-port-offset }}
+        DEBUG_PORT_OFFSET: ${{ steps.debug-port-offset.outputs.offset }}
       run: |
         source "${ACTION_PATH}/scripts/start-collab.sh"
         CONFIG_DIR="${OCIS_CONFIG_DIR_INPUT:-${HOME}/.ocis/config}"
@@ -606,7 +635,7 @@ runs:
         for name in collabora onlyoffice fakeoffice; do
           [[ "$COLLAB_APPS" != *$name* ]] && continue
           [[ "$name" == "fakeoffice" && "$COLLAB_APPS" == *cs3-wopi* ]] && continue
-          port=$(case $name in collabora) echo 9304;; onlyoffice) echo 9314;; fakeoffice) echo 9324;; esac)
+          port=$(cat "/tmp/collab-${name}.port")
           ( echo "Waiting for collaboration-${name} healthz on :${port}..."
             timeout 300 bash -c "until curl -sf http://localhost:${port}/healthz; do sleep 2; done" \
               || (echo "=== collab-${name} log ===" && tail -30 /tmp/collab-${name}.log && exit 1) ) &
@@ -614,11 +643,12 @@ runs:
         done
         for PID in "${PIDS[@]}"; do wait "$PID" || exit 1; done
         echo "All collaboration services ready."
-        # Set WOPI_PORT for the active collaboration app (cs3-wopi sets its own in step 13)
+        # cs3-wopi sets its own WOPI_PORT in step 13 and isn't offset here — its
+        # port comes from the consumer repo's wopiserver.conf, not this action.
         if [[ "$COLLAB_APPS" != *cs3-wopi* ]]; then
-          if   [[ "$COLLAB_APPS" == *fakeoffice* ]]; then echo "WOPI_PORT=9320" >> "$GITHUB_ENV"
-          elif [[ "$COLLAB_APPS" == *collabora*  ]]; then echo "WOPI_PORT=9300" >> "$GITHUB_ENV"
-          elif [[ "$COLLAB_APPS" == *onlyoffice* ]]; then echo "WOPI_PORT=9310" >> "$GITHUB_ENV"
+          if   [[ "$COLLAB_APPS" == *fakeoffice* ]]; then echo "WOPI_PORT=$(cat /tmp/collab-fakeoffice.port)" >> "$GITHUB_ENV"
+          elif [[ "$COLLAB_APPS" == *collabora*  ]]; then echo "WOPI_PORT=$(cat /tmp/collab-collabora.port)" >> "$GITHUB_ENV"
+          elif [[ "$COLLAB_APPS" == *onlyoffice* ]]; then echo "WOPI_PORT=$(cat /tmp/collab-onlyoffice.port)" >> "$GITHUB_ENV"
           fi
         fi
 
@@ -654,3 +684,4 @@ runs:
       run: |
         PORT="${WOPI_PORT:-9320}"
         echo "wopi-url=http://localhost:${PORT}" >> "$GITHUB_OUTPUT"
+        echo "wopi-port=${PORT}" >> "$GITHUB_OUTPUT"

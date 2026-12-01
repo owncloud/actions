@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
-# Usage: start_collab <name> <app_name> <product> <addr> <grpc_port> <http_port> <debug_port> [wopi_src]
+# Usage: start_collab <name> <app_name> <product> <addr> <grpc_base> <http_base> <debug_base> [wopi_src]
+# Port args are base ports; DEBUG_PORT_OFFSET (already sanitized by the caller) is applied once here.
 start_collab() {
   local name=$1
   local app_name=$2
   local product=$3
   local addr=$4
-  local grpc=$5
-  local http=$6
-  local debug=$7
+  local grpc=$((${5} + DEBUG_PORT_OFFSET))
+  local http=$((${6} + DEBUG_PORT_OFFSET))
+  local debug=$((${7} + DEBUG_PORT_OFFSET))
   local wopi_src=${8:-}
+  echo "$http" > "/tmp/collab-${name}.port"
   env \
     OCIS_URL="$OCIS_URL" \
     OCIS_CONFIG_DIR="$CONFIG_DIR" \
     MICRO_REGISTRY="nats-js-kv" \
-    MICRO_REGISTRY_ADDRESS="localhost:$((9233 + ${DEBUG_PORT_OFFSET:-0}))" \
+    MICRO_REGISTRY_ADDRESS="localhost:$((9233 + DEBUG_PORT_OFFSET))" \
     COLLABORATION_LOG_LEVEL=debug \
     COLLABORATION_GRPC_ADDR="0.0.0.0:${grpc}" \
     COLLABORATION_HTTP_ADDR="0.0.0.0:${http}" \

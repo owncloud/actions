@@ -1,27 +1,26 @@
-name: oCIS actions metadata
+name: oCIS actions smoke
 
 # actionlint validates a local action's action.yml only when a workflow references
-# it by its in-repo path as `uses: ./<folder>` (see .github/workflows/lint.yml). This
-# workflow gives ocis-setup/ and ocis-test/ that reference so their inputs/outputs
-# schema is checked in CI. This is metadata validation only — actionlint does not
-# look inside a composite action's `steps:`, so the shell scripts under
-# ocis-setup/scripts/ are instead shellchecked directly in lint.yml; the inline
-# `run:` blocks in action.yml itself still go unexercised short of an end-to-end run.
+# it by its in-repo path as `uses: ./<folder>` (see .github/workflows/lint.yml), and
+# it does not look inside a composite action's `steps:`. So this workflow both gives
+# ocis-setup/ and ocis-test/ that reference (metadata check) and actually runs
+# ocis-setup, which exercises its inline `run:` blocks and scripts end to end.
 #
-# The job never executes (`github.run_id` is never 0). The actions run FROM a checkout
-# of owncloud/ocis at the workspace root, so a real end-to-end run requires that repo
-# and lives there (owncloud/ocis), not here. actionlint reads `uses:` statically and
-# validates the metadata regardless of the job condition.
+# ocis-test never executes (`github.run_id` is never 0; actionlint rejects `if: false`): its suites run FROM a checkout of owncloud/ocis, so a real
+# run lives in that repo. actionlint reads `uses:` statically and still validates it.
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - ocis-setup/**
+      - .github/workflows/ocis-smoke.yml
 
 permissions:
   contents: read
 
 jobs:
-  validate:
-    name: Validate action metadata (lint-only, never runs)
-    if: ${{ github.run_id == '0' }}
+  smoke:
+    name: Run ocis-setup, validate ocis-test metadata
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -30,6 +29,7 @@ jobs:
       - uses: ./ocis-setup # zizmor: ignore[self-repository] must stay ./ for actionlint's local-action resolution
         with:
           ocis-version: latest
-      - uses: ./ocis-test # zizmor: ignore[self-repository] must stay ./ for actionlint's local-action resolution
+      - if: ${{ github.run_id == '0' }}
+        uses: ./ocis-test # zizmor: ignore[self-repository] must stay ./ for actionlint's local-action resolution
         with:
           suite: apiGraph
