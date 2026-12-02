@@ -164,12 +164,26 @@ if [[ -n "${DEBUG_PORT_OFFSET:-}" && "${DEBUG_PORT_OFFSET}" != "0" ]]; then
   done
 fi
 
-# Extra env vars from JSON input — jq outputs KEY\x01VALUE entries, NUL-terminated
-# (SOH between key/value, NUL between entries: safe against spaces AND newlines in values)
+# Mailpit's own container port is fixed (it's never offset), so undo the generic
+# *_PORT sweep above for the one key that talks to it, or oCIS can't reach it.
+[[ -n "${SERVER_ENV[NOTIFICATIONS_SMTP_PORT]:-}" ]] && SERVER_ENV[NOTIFICATIONS_SMTP_PORT]="1025"
+
+# base64-encodes values so embedded newlines/NULs can't collide with the delimiter;
+# written to a file, not $(), since bash variables can't hold embedded NUL bytes.
 if [[ -n "${EXTRA_SERVER_ENV:-}" && "${EXTRA_SERVER_ENV}" != "{}" ]]; then
-  while IFS=$'\x01' read -r -d '' key val; do
+  EXTRA_ENV_FILE="$(mktemp)"
+  if ! jq -j 'to_entries[] | .key + "=" + (.value | tostring | @base64) + "\u0000"' \
+       <<< "$EXTRA_SERVER_ENV" > "$EXTRA_ENV_FILE"; then
+    echo "::error::extra-server-env is not valid JSON: ${EXTRA_SERVER_ENV}" >&2
+    rm -f "$EXTRA_ENV_FILE"
+    exit 1
+  fi
+  while IFS= read -r -d '' entry; do
+    key="${entry%%=*}"
+    val="$(printf '%s' "${entry#*=}" | base64 -d)"
     [[ -n "$key" ]] && SERVER_ENV["$key"]="$val"
-  done < <(echo "$EXTRA_SERVER_ENV" | jq -j 'to_entries[] | .key + "\u0001" + (.value | tostring) + "\u0000"')
+  done < "$EXTRA_ENV_FILE"
+  rm -f "$EXTRA_ENV_FILE"
 fi
 
 # Derive endpoints from their (possibly offset-shifted or extra-server-env-overridden) addresses
@@ -178,6 +192,7 @@ fi
 SERVER_ENV[THUMBNAILS_DATA_ENDPOINT]="http://127.0.0.1:${SERVER_ENV[THUMBNAILS_HTTP_ADDR]##*:}/thumbnails/data"
 # OCIS_LDAP_URI fans out to graph/groups/auth-basic/users/idp (each reads OCIS_LDAP_URI;<SVC>_LDAP_URI)
 SERVER_ENV[OCIS_LDAP_URI]="ldaps://localhost:${SERVER_ENV[IDM_LDAPS_ADDR]##*:}"
+echo "GATEWAY_PORT=${SERVER_ENV[GATEWAY_GRPC_ADDR]##*:}" >> "$GITHUB_ENV"
 
 DIRECT_MODE=false
 if [[ "${KEYCLOAK_ENABLED:-false}" == "true" ]]; then

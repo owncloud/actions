@@ -28,7 +28,7 @@ inputs:
     required: false
     default: error
   demo-users:
-    description: Create demo users (IDM_CREATE_DEMO_USERS=true)
+    description: Create demo users (IDM_CREATE_DEMO_USERS=true); ignored when keycloak=true (oCIS has no local IDM in that mode — demo users like einstein must come from keycloak-realm-file instead)
     required: false
     default: "false"
   wrapper:
@@ -60,15 +60,15 @@ inputs:
     required: false
     default: "https://localhost:9200"
   ocis-config-dir:
-    description: oCIS config directory path; defaults to ~/.ocis/config
+    description: oCIS config directory path; defaults to ~/.ocis/config. MUST be set to a distinct path for a second ocis-setup instance in the same job — sharing the default makes both instances write config/data/certs into the same ~/.ocis, corrupting the first instance
     required: false
     default: ""
   pid-file:
-    description: File path to write the oCIS process PID
+    description: File path to write the oCIS process PID. MUST be set to a distinct path for a second ocis-setup instance in the same job, or the second instance's PID silently overwrites the first's
     required: false
     default: /tmp/ocis-wrapper.pid
   log-file:
-    description: File path for oCIS server log output
+    description: File path for oCIS server log output. MUST be set to a distinct path for a second ocis-setup instance in the same job, or both instances' logs interleave into one file
     required: false
     default: /tmp/ocis-server.log
   skip-test-runner-setup:
@@ -76,7 +76,7 @@ inputs:
     required: false
     default: "false"
   collaboration-apps:
-    description: Comma-separated WOPI apps to start — collabora, onlyoffice, fakeoffice, cs3-wopi (cs3org/wopiserver + fakeoffice)
+    description: Comma-separated WOPI apps to start — collabora, onlyoffice, fakeoffice, cs3-wopi (cs3org/wopiserver + fakeoffice). Each app's own Docker container uses a fixed name/port and isn't shifted by debug-port-offset, so the same app can't run in two ocis-setup instances in one job
     required: false
     default: ""
   collabora-image:
@@ -88,7 +88,7 @@ inputs:
     required: false
     default: onlyoffice/documentserver:9.0.0
   debug-port-offset:
-    description: Shift all service port numbers (gRPC, HTTP, debug) by this amount — use 1000 for a secondary instance to avoid collisions with the primary
+    description: Shift oCIS's own service port numbers (gRPC, HTTP, debug), plus the ociswrapper/Keycloak/collaboration-service ports, by this amount — use 1000 for a secondary instance to avoid colliding with the primary. Does NOT shift the WOPI app containers' own ports (collabora/onlyoffice/fakeoffice/cs3-wopi) or any other fixed-name optional-service container (mailpit, clamav, tika) — those can't run twice in one job regardless of this input; see ocis-config-dir/pid-file/log-file for other values that must also be set uniquely per instance
     required: false
     default: "0"
   web-ui-config:
@@ -116,16 +116,19 @@ outputs:
     description: WOPI source base URL (http://localhost:PORT); only set when collaboration-apps is non-empty
     value: ${{ steps.wopi-url.outputs.wopi-url }}
   wopi-port:
-    description: WOPI source port, accounting for debug-port-offset; wire into ocis-test's wopi-port input when running a secondary instance. Only set when collaboration-apps is non-empty
+    description: WOPI source port, accounting for debug-port-offset; wire into ocis-test's wopi-port input when running a secondary instance. Only set when collaboration-apps is non-empty. For collaboration-apps=cs3-wopi this is the fixed, never-offset wopiserver port, not debug-port-offset-adjusted like the other apps
     value: ${{ steps.wopi-url.outputs.wopi-port }}
   wrapper-url:
     description: ociswrapper base URL (http://localhost:PORT), accounting for debug-port-offset; only set when wrapper=true and keycloak=false
     value: ${{ steps.wrapper-url.outputs.wrapper-url }}
+  cs3api-endpoint:
+    description: cs3api gateway endpoint (host:port), accounting for debug-port-offset; wire into ocis-test's cs3api-endpoint input when running a secondary instance
+    value: ${{ steps.cs3api-endpoint.outputs.cs3api-endpoint }}
   keycloak-domain:
     description: Keycloak domain (host:port), accounting for debug-port-offset; only set when keycloak=true
     value: ${{ steps.start-keycloak.outputs.keycloak-domain }}
   keycloak-cert:
-    description: Path to the Keycloak TLS cert (also exported as $KEYCLOAK_CERT); use this output instead of the ambient env var when running a second ocis-setup instance in the same job, to avoid inheriting the first instance's cert path
+    description: Path to the Keycloak TLS cert (also exported as $KEYCLOAK_CERT); only set when keycloak=true. Use this output instead of the ambient env var when running a second ocis-setup instance in the same job, to avoid inheriting the first instance's cert path
     value: ${{ steps.start-keycloak.outputs.keycloak-cert }}
   ocis-cert:
     description: Path to the oCIS self-signed TLS cert (also exported as $OCIS_CERT); use this output instead of the ambient env var when running a second ocis-setup instance in the same job, to avoid inheriting the first instance's cert path
@@ -141,7 +144,13 @@ runs:
         DEBUG_PORT_OFFSET_INPUT: ${{ inputs.debug-port-offset }}
       run: |
         OFFSET="$DEBUG_PORT_OFFSET_INPUT"
-        [[ "$OFFSET" =~ ^[0-9]+$ ]] || OFFSET=0
+        # 10# avoids octal misparsing of a leading zero; 56000 caps it so the
+        # highest port this action uses (9350) + offset stays under 65535.
+        if [[ "$OFFSET" =~ ^[0-9]{1,5}$ ]] && (( $((10#$OFFSET)) <= 56000 )); then
+          OFFSET=$((10#$OFFSET))
+        else
+          OFFSET=0
+        fi
         echo "offset=${OFFSET}" >> "$GITHUB_OUTPUT"
 
     # -------------------------------------------------------------------------
@@ -272,7 +281,7 @@ runs:
         docker run -d --name "$KC_NAME" --network host \
           -e "OCIS_DOMAIN=${OCIS_URL}" \
           -e KC_HOSTNAME=localhost \
-          -e KC_PORT="$KC_PORT" \
+          -e KC_HTTPS_PORT="$KC_PORT" \
           -e KC_HTTP_MANAGEMENT_PORT="$KC_HEALTH_PORT" \
           -e KC_DB=postgres \
           -e "KC_DB_URL=jdbc:postgresql://localhost:${DB_PORT}/keycloak" \
@@ -294,7 +303,7 @@ runs:
         echo "keycloak ready."
 
         # Trust the cert system-wide (curl + Playwright)
-        sudo cp "${CERT_DIR}/keycloakcrt.pem" /usr/local/share/ca-certificates/keycloak.crt
+        sudo cp "${CERT_DIR}/keycloakcrt.pem" "/usr/local/share/ca-certificates/keycloak-${DEBUG_PORT_OFFSET}.crt"
         sudo update-ca-certificates
         echo "KEYCLOAK_CERT=$(pwd)/${CERT_DIR}/keycloakcrt.pem" >> "$GITHUB_ENV"
         echo "keycloak-cert=$(pwd)/${CERT_DIR}/keycloakcrt.pem" >> "$GITHUB_OUTPUT"
@@ -415,11 +424,13 @@ runs:
     - name: Resolve Docker bridge IP
       if: inputs.docker-accessible == 'true'
       shell: bash
+      env:
+        DEBUG_PORT_OFFSET: ${{ steps.debug-port-offset.outputs.offset }}
       run: | # zizmor: ignore[github-env] BRIDGE_IP comes from docker network inspect
         BRIDGE_IP=$(docker network inspect bridge \
           --format '{{range .IPAM.Config}}{{.Gateway}}{{end}}')
         echo "OCIS_BRIDGE_IP=${BRIDGE_IP}" >> "$GITHUB_ENV"
-        echo "OCIS_DOCKER_URL=https://${BRIDGE_IP}:9200" >> "$GITHUB_ENV"
+        echo "OCIS_DOCKER_URL=https://${BRIDGE_IP}:$((9200 + DEBUG_PORT_OFFSET))" >> "$GITHUB_ENV"
         echo "Docker bridge IP: ${BRIDGE_IP}"
 
     # -------------------------------------------------------------------------
@@ -536,6 +547,13 @@ runs:
         WRAPPER_PORT: ${{ env.WRAPPER_PORT }}
       run: echo "wrapper-url=http://localhost:${WRAPPER_PORT:-5200}" >> "$GITHUB_OUTPUT"
 
+    - name: Set cs3api-endpoint output
+      id: cs3api-endpoint
+      shell: bash
+      env:
+        GATEWAY_PORT: ${{ env.GATEWAY_PORT }}
+      run: echo "cs3api-endpoint=localhost:${GATEWAY_PORT:-9142}" >> "$GITHUB_OUTPUT"
+
     # -------------------------------------------------------------------------
     # 10. Wait for oCIS to be healthy
     # -------------------------------------------------------------------------
@@ -575,11 +593,12 @@ runs:
       shell: bash
       env:
         OCIS_CONFIG_DIR: ${{ inputs.ocis-config-dir }}
+        DEBUG_PORT_OFFSET: ${{ steps.debug-port-offset.outputs.offset }}
       run: | # zizmor: ignore[github-env] OCIS_CERT is a local path
         BASE_DATA_PATH="$(dirname "${OCIS_CONFIG_DIR:-${HOME}/.ocis/config}")"
         CERT="${BASE_DATA_PATH}/proxy/server.crt"
         if [[ -f "$CERT" ]]; then
-          sudo cp "$CERT" /usr/local/share/ca-certificates/ocis.crt
+          sudo cp "$CERT" "/usr/local/share/ca-certificates/ocis-${DEBUG_PORT_OFFSET}.crt"
           sudo update-ca-certificates
         fi
         echo "OCIS_CERT=$CERT" >> "$GITHUB_ENV"
@@ -633,7 +652,7 @@ runs:
         OCIS_CONFIG_DIR_INPUT: ${{ inputs.ocis-config-dir }}
         ACTION_PATH: ${{ github.action_path }}
         DEBUG_PORT_OFFSET: ${{ steps.debug-port-offset.outputs.offset }}
-      run: |
+      run: | # zizmor: ignore[github-env] WOPI_PORT comes from our own collab port file, a plain integer
         source "${ACTION_PATH}/scripts/start-collab.sh"
         CONFIG_DIR="${OCIS_CONFIG_DIR_INPUT:-${HOME}/.ocis/config}"
 

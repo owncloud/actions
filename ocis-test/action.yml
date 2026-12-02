@@ -27,7 +27,7 @@ inputs:
     required: false
     default: "false"
   wrapper-url:
-    description: ociswrapper base URL (OCIS_WRAPPER_URL); wire in ocis-setup's wrapper-url output when debug-port-offset shifted it off the default
+    description: ociswrapper base URL (OCIS_WRAPPER_URL); wire in ocis-setup's wrapper-url output when debug-port-offset shifted it off the default. If ocis-setup ran with keycloak=true, ociswrapper never started — this default is a dead address in that case and should be left unused by suites that don't need it
     required: false
     default: http://localhost:5200
   wopi-port:
@@ -35,7 +35,7 @@ inputs:
     required: false
     default: ""
   cs3api-endpoint:
-    description: cs3api-validator endpoint (host:port); wire in the offset-shifted gateway address when debug-port-offset was used
+    description: cs3api-validator endpoint (host:port); wire in ocis-setup's cs3api-endpoint output when debug-port-offset was used
     required: false
     default: localhost:9142
 
@@ -55,6 +55,10 @@ runs:
         # Get admin personal space ID
         SPACE_ID=$(curl -sk --fail -u"${ADMIN_LOGIN}:${ADMIN_PASSWORD}" "${OCIS_URL}/graph/v1.0/me/drives" \
           | jq -r '.value[] | select(.driveType=="personal") | .root.webDavUrl | split("/") | last')
+        if [[ -z "$SPACE_ID" ]]; then
+          echo "Could not determine admin's personal space ID from /graph/v1.0/me/drives" >&2
+          exit 1
+        fi
         echo "LITMUS_SPACE_ID=${SPACE_ID}" >> "$GITHUB_ENV"
         echo "Space ID: ${SPACE_ID}"
 
@@ -73,12 +77,14 @@ runs:
           "${OCIS_URL}/ocs/v2.php/apps/files_sharing/api/v1/shares" \
           -d "path=/litmus_folder&shareType=0&permissions=15&name=litmus_folder&shareWith=admin")
         SHARE_ID=$(echo "$SHARE_RESP" | grep -oP '(?<=<id>)[^<]+' | head -1)
-        if [[ -n "$SHARE_ID" ]]; then
-          curl -X POST -sk --fail -u"${ADMIN_LOGIN}:${ADMIN_PASSWORD}" \
-            "${OCIS_URL}/ocs/v2.php/apps/files_sharing/api/v1/shares/pending/${SHARE_ID}" \
-            > /dev/null
-          echo "Share accepted (ID: ${SHARE_ID})"
+        if [[ -z "$SHARE_ID" ]]; then
+          echo "Could not extract share ID from OCS response: ${SHARE_RESP}" >&2
+          exit 1
         fi
+        curl -X POST -sk --fail -u"${ADMIN_LOGIN}:${ADMIN_PASSWORD}" \
+          "${OCIS_URL}/ocs/v2.php/apps/files_sharing/api/v1/shares/pending/${SHARE_ID}" \
+          > /dev/null
+        echo "Share accepted (ID: ${SHARE_ID})"
 
         # Public link on the folder
         curl -sk --fail -ueinstein:relativity \
@@ -152,7 +158,7 @@ runs:
           "${OCIS_URL}/remote.php/webdav/test.wopitest" \
           -D /tmp/wopi-headers.txt
 
-        FILE_ID=$(grep -i 'Oc-Fileid:' /tmp/wopi-headers.txt | sed 's/.*: *//' | tr -d '\r\n\t ')
+        FILE_ID=$(grep -i '^Oc-Fileid:' /tmp/wopi-headers.txt | sed -E 's/^[^:]*:[[:space:]]*//' | tr -d '\r\n')
         echo "FILE_ID=${FILE_ID}"
 
         FILE_ID_ENC=$(jq -rn --arg v "$FILE_ID" '$v | @uri')
@@ -166,11 +172,13 @@ runs:
         TTL=$(echo "$OPEN"          | jq -r '.form_parameters.access_token_ttl // 0')
         APP_URL=$(echo "$OPEN"      | jq -r '.app_url // ""')
 
-        # Extract encoded file ID from app_url, fall back to re-encoding FILE_ID
-        if echo "$APP_URL" | grep -q 'files%2F'; then
-          FILE_ID_ENC=$(echo "$APP_URL" | sed 's/.*files%2F//' | cut -d'?' -f1)
-        elif echo "$APP_URL" | grep -q 'files/'; then
-          FILE_ID_ENC=$(echo "$APP_URL" | sed 's/.*files\///' | cut -d'?' -f1)
+        # Query string stripped first so a second files%2F/files/ in it (e.g. a
+        # redirect param) can't be greedily matched instead of the real path segment.
+        APP_URL_PATH="${APP_URL%%\?*}"
+        if echo "$APP_URL_PATH" | grep -q 'files%2F'; then
+          FILE_ID_ENC=$(echo "$APP_URL_PATH" | sed 's/.*files%2F//')
+        elif echo "$APP_URL_PATH" | grep -q 'files/'; then
+          FILE_ID_ENC=$(echo "$APP_URL_PATH" | sed 's/.*files\///')
         elif [[ -n "$APP_URL" ]]; then
           echo "WARNING: unrecognized APP_URL format: $APP_URL" >&2
         fi

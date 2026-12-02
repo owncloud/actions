@@ -22,8 +22,8 @@ esac
 BASE_URL="https://github.com/owncloud/ocis/releases/download/v${VERSION}"
 BINARY="ocis-${VERSION}-linux-${ARCH_SUFFIX}"
 
-curl -sLo /tmp/ocis "${BASE_URL}/${BINARY}"
-curl -sLo /tmp/ocis.sha256 "${BASE_URL}/${BINARY}.sha256"
+curl -fsSLo /tmp/ocis "${BASE_URL}/${BINARY}"
+curl -fsSLo /tmp/ocis.sha256 "${BASE_URL}/${BINARY}.sha256"
 
 # sha256 file contains "HASH  filename" — rewrite to match our local path
 HASH=$(awk '{print $1}' /tmp/ocis.sha256)

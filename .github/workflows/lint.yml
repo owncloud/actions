@@ -35,8 +35,10 @@ jobs:
 
       - name: Assert root guard action failed loudly
         if: steps.root-guard.outcome != 'failure'
+        env:
+          ROOT_GUARD_OUTCOME: ${{ steps.root-guard.outcome }}
         run: |
-          echo "::error::Root guard action.yml did not fail as expected (outcome: ${{ steps.root-guard.outcome }})"
+          echo "::error::Root guard action.yml did not fail as expected (outcome: ${ROOT_GUARD_OUTCOME})"
           exit 1
 
       - name: Lint workflows and action metadata
