@@ -28,6 +28,17 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Run root guard action
+        id: root-guard
+        uses: ./ # zizmor: ignore[self-repository] must stay ./ for actionlint's local-action resolution
+        continue-on-error: true
+
+      - name: Assert root guard action failed loudly
+        if: steps.root-guard.outcome != 'failure'
+        run: |
+          echo "::error::Root guard action.yml did not fail as expected (outcome: ${{ steps.root-guard.outcome }})"
+          exit 1
+
       - name: Lint workflows and action metadata
         uses: raven-actions/actionlint@3d39aea434753780c3b3d4a1a31c854b4dbf49d7 # v2.2.0
         with:

@@ -10,7 +10,8 @@ start_collab() {
   local http=$((${6} + DEBUG_PORT_OFFSET))
   local debug=$((${7} + DEBUG_PORT_OFFSET))
   local wopi_src=${8:-}
-  echo "$http" > "/tmp/collab-${name}.port"
+  echo "$http" > "/tmp/collab-${name}.http-port"
+  echo "$debug" > "/tmp/collab-${name}.debug-port"
   env \
     OCIS_URL="$OCIS_URL" \
     OCIS_CONFIG_DIR="$CONFIG_DIR" \
