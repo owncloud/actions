@@ -29,6 +29,7 @@ jobs:
       - uses: ./ocis-setup # zizmor: ignore[self-repository] must stay ./ for actionlint's local-action resolution
         with:
           ocis-version: latest
+          skip-test-runner-setup: "true" # this repo has no composer.json
       - if: ${{ github.run_id == '0' }}
         uses: ./ocis-test # zizmor: ignore[self-repository] must stay ./ for actionlint's local-action resolution
         with:
