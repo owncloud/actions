@@ -172,10 +172,14 @@ runs:
         TTL=$(echo "$OPEN"          | jq -r '.form_parameters.access_token_ttl // 0')
         APP_URL=$(echo "$OPEN"      | jq -r '.app_url // ""')
 
-        # Query string stripped first so a second files%2F/files/ in it (e.g. a
-        # redirect param) can't be greedily matched instead of the real path segment.
+        # wopi-builtin: the WOPI file id is in the WOPISrc query parameter, so read it
+        # from there (scoped to that parameter, so another files%2F in the query can't match).
+        # Otherwise match the path only, with the query stripped for the same reason.
+        WOPISRC_ID=$(echo "$APP_URL" | sed -n 's/.*WOPISrc=[^&]*files%2F\([^&]*\).*/\1/p')
         APP_URL_PATH="${APP_URL%%\?*}"
-        if echo "$APP_URL_PATH" | grep -q 'files%2F'; then
+        if [[ -n "$WOPISRC_ID" ]]; then
+          FILE_ID_ENC="$WOPISRC_ID"
+        elif echo "$APP_URL_PATH" | grep -q 'files%2F'; then
           FILE_ID_ENC=$(echo "$APP_URL_PATH" | sed 's/.*files%2F//')
         elif echo "$APP_URL_PATH" | grep -q 'files/'; then
           FILE_ID_ENC=$(echo "$APP_URL_PATH" | sed 's/.*files\///')
