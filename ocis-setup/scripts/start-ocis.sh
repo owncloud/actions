@@ -189,7 +189,15 @@ fi
 # Derive endpoints from their (possibly offset-shifted or extra-server-env-overridden) addresses
 # rather than hardcoding them — must run after the extra-server-env merge above so an override
 # of THUMBNAILS_HTTP_ADDR/IDM_LDAPS_ADDR is reflected here too.
+# NATS and the storage data servers are derived for the same reason: oCIS defaults them to the
+# primary's 9233/9158/9216, so a secondary instance would otherwise talk to the primary.
 SERVER_ENV[THUMBNAILS_DATA_ENDPOINT]="http://127.0.0.1:${SERVER_ENV[THUMBNAILS_HTTP_ADDR]##*:}/thumbnails/data"
+NATS_ENDPOINT="127.0.0.1:${SERVER_ENV[NATS_NATS_PORT]}"
+SERVER_ENV[OCIS_EVENTS_ENDPOINT]="$NATS_ENDPOINT"
+SERVER_ENV[OCIS_CACHE_STORE_NODES]="$NATS_ENDPOINT"
+SERVER_ENV[OCIS_PERSISTENT_STORE_NODES]="$NATS_ENDPOINT"
+SERVER_ENV[STORAGE_USERS_DATA_SERVER_URL]="http://localhost:${SERVER_ENV[STORAGE_USERS_HTTP_ADDR]##*:}/data"
+SERVER_ENV[STORAGE_SYSTEM_DATA_SERVER_URL]="http://localhost:${SERVER_ENV[STORAGE_SYSTEM_HTTP_ADDR]##*:}/data"
 # OCIS_LDAP_URI fans out to graph/groups/auth-basic/users/idp (each reads OCIS_LDAP_URI;<SVC>_LDAP_URI)
 SERVER_ENV[OCIS_LDAP_URI]="ldaps://localhost:${SERVER_ENV[IDM_LDAPS_ADDR]##*:}"
 echo "GATEWAY_PORT=${SERVER_ENV[GATEWAY_GRPC_ADDR]##*:}" >> "$GITHUB_ENV"
