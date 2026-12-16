@@ -153,22 +153,33 @@ runs:
       run: | # zizmor: ignore[github-env] WOPI_* values come from our own oCIS test instance
         # ADMIN_LOGIN / ADMIN_PASSWORD are exported by ocis-setup
         # Upload test file; capture response headers for file ID
-        curl -sk -u"${ADMIN_LOGIN}:${ADMIN_PASSWORD}" -X PUT \
+        # -S: with -s alone, --fail exits 22 without saying why
+        curl -skS -u"${ADMIN_LOGIN}:${ADMIN_PASSWORD}" -X PUT \
           --fail --retry-connrefused --retry 7 --retry-all-errors \
           "${OCIS_URL}/remote.php/webdav/test.wopitest" \
           -D /tmp/wopi-headers.txt
 
-        FILE_ID=$(grep -i '^Oc-Fileid:' /tmp/wopi-headers.txt | sed -E 's/^[^:]*:[[:space:]]*//' | tr -d '\r\n')
+        # `|| true`: a missing header must reach the explicit check below, not die silently on grep
+        FILE_ID=$(grep -i '^Oc-Fileid:' /tmp/wopi-headers.txt | sed -E 's/^[^:]*:[[:space:]]*//' | tr -d '\r\n' || true)
         echo "FILE_ID=${FILE_ID}"
+        if [[ -z "$FILE_ID" ]]; then
+          echo "::error::No Oc-Fileid header in the test.wopitest upload response" >&2
+          exit 1
+        fi
 
         FILE_ID_ENC=$(jq -rn --arg v "$FILE_ID" '$v | @uri')
 
-        OPEN=$(curl -sk -u"${ADMIN_LOGIN}:${ADMIN_PASSWORD}" -X POST --fail \
+        OPEN=$(curl -skS -u"${ADMIN_LOGIN}:${ADMIN_PASSWORD}" -X POST --fail \
           --retry-connrefused --retry 7 --retry-all-errors \
           "${OCIS_URL}/app/open?app_name=FakeOffice&file_id=${FILE_ID_ENC}")
         echo "open: ${OPEN:0:400}"
 
-        ACCESS_TOKEN=$(echo "$OPEN" | jq -r '.form_parameters.access_token')
+        # `// empty`: a 200 without form_parameters would otherwise yield the string "null"
+        ACCESS_TOKEN=$(echo "$OPEN" | jq -r '.form_parameters.access_token // empty')
+        if [[ -z "$ACCESS_TOKEN" ]]; then
+          echo "::error::/app/open returned no access_token (collaboration service not registered?): ${OPEN:0:400}" >&2
+          exit 1
+        fi
         TTL=$(echo "$OPEN"          | jq -r '.form_parameters.access_token_ttl // 0')
         APP_URL=$(echo "$OPEN"      | jq -r '.app_url // ""')
 
