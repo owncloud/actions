@@ -146,10 +146,15 @@ runs:
         OFFSET="$DEBUG_PORT_OFFSET_INPUT"
         # 10# avoids octal misparsing of a leading zero; 56000 caps it so the
         # highest port this action uses (9350) + offset stays under 65535.
-        if [[ "$OFFSET" =~ ^[0-9]{1,5}$ ]] && (( $((10#$OFFSET)) <= 56000 )); then
+        # Invalid input fails instead of falling back to 0: a "secondary" instance
+        # would otherwise silently start on the primary's ports.
+        if [[ -z "$OFFSET" ]]; then
+          OFFSET=0
+        elif [[ "$OFFSET" =~ ^[0-9]{1,5}$ ]] && (( 10#$OFFSET <= 56000 )); then
           OFFSET=$((10#$OFFSET))
         else
-          OFFSET=0
+          echo "::error::debug-port-offset must be an integer from 0 to 56000, got: ${OFFSET}" >&2
+          exit 1
         fi
         echo "offset=${OFFSET}" >> "$GITHUB_OUTPUT"
 
