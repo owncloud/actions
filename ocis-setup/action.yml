@@ -56,7 +56,7 @@ inputs:
     required: false
     default: "false"
   ocis-url:
-    description: oCIS base URL used for init and server startup (use https://127.0.0.1:9200 for e2e tests)
+    description: oCIS base URL used for init and server startup (use https://127.0.0.1:9200 for e2e tests). MUST be set to https://localhost:<9200 + debug-port-offset> for a secondary instance — it is not shifted, so with the default "Wait for oCIS" would health-check the primary and pass even if the secondary failed
     required: false
     default: "https://localhost:9200"
   ocis-config-dir:
@@ -88,7 +88,7 @@ inputs:
     required: false
     default: onlyoffice/documentserver:9.0.0
   debug-port-offset:
-    description: Shift oCIS's own service port numbers (gRPC, HTTP, debug), plus the ociswrapper/Keycloak/collaboration-service ports, by this amount — use 1000 for a secondary instance to avoid colliding with the primary. Does NOT shift the WOPI app containers' own ports (collabora/onlyoffice/fakeoffice/cs3-wopi) or any other fixed-name optional-service container (mailpit, clamav, tika) — those can't run twice in one job regardless of this input. Optional oCIS services you enable yourself through extra-server-env (e.g. OCIS_ADD_RUN_SERVICES=policies) keep their default ports too; see ocis-config-dir/pid-file/log-file for other values that must also be set uniquely per instance
+    description: Shift oCIS's own service port numbers (gRPC, HTTP, debug), plus the ociswrapper/Keycloak/collaboration-service ports, by this amount — use 1000 for a secondary instance to avoid colliding with the primary. Does NOT shift the WOPI app containers' own ports (collabora/onlyoffice/fakeoffice/cs3-wopi) or any other fixed-name optional-service container (mailpit, clamav, tika) — those can't run twice in one job regardless of this input. Optional oCIS services you enable yourself through extra-server-env (e.g. OCIS_ADD_RUN_SERVICES=policies) keep their default ports too; see ocis-url/ocis-config-dir/pid-file/log-file for other values that must also be set uniquely per instance
     required: false
     default: "0"
   web-ui-config:
