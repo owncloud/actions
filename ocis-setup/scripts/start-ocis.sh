@@ -12,9 +12,6 @@ echo "ADMIN_LOGIN=${ADMIN_LOGIN}" >> "$GITHUB_ENV"
 echo "ADMIN_PASSWORD=${ADMIN_PASSWORD}" >> "$GITHUB_ENV"
 
 REPO_ROOT="${OCIS_REPO_ROOT:-${GITHUB_WORKSPACE}}"
-FONT_PATH="${REPO_ROOT}/tests/config/ci/NotoSans.ttf"
-FONTMAP=$(mktemp /tmp/fontsMap-XXXXXX.json)
-echo "{\"defaultFont\": \"${FONT_PATH}\"}" > "$FONTMAP"
 
 declare -A SERVER_ENV=(
   [OCIS_URL]="$OCIS_URL"
@@ -33,9 +30,6 @@ declare -A SERVER_ENV=(
   [MICRO_REGISTRY_ADDRESS]="127.0.0.1:9233"
   [OCIS_JWT_SECRET]="some-ocis-jwt-secret"
   [EVENTHISTORY_STORE]="memory"
-  [OCIS_TRANSLATION_PATH]="${REPO_ROOT}/tests/config/translations"
-  [WEB_UI_CONFIG_FILE]="${WEB_UI_CONFIG_FILE:-${REPO_ROOT}/tests/config/ci/ocis-config.json}"
-  [THUMBNAILS_TXT_FONTMAP_FILE]="$FONTMAP"
   [SEARCH_EXTRACTOR_TYPE]="basic"
   [FRONTEND_FULL_TEXT_SEARCH_ENABLED]="false"
   # service gRPC addresses
@@ -117,6 +111,18 @@ declare -A SERVER_ENV=(
   [NOTIFICATIONS_DEBUG_ADDR]="0.0.0.0:9174"
 )
 
+# tests/config/* exists only in an owncloud/ocis checkout; set these only when the files are there,
+# so callers from other repos don't point oCIS at missing files (a missing web config fails the web service).
+[[ -d "${REPO_ROOT}/tests/config/translations" ]] && SERVER_ENV[OCIS_TRANSLATION_PATH]="${REPO_ROOT}/tests/config/translations"
+WEB_UI_CONFIG_FILE="${WEB_UI_CONFIG_FILE:-${REPO_ROOT}/tests/config/ci/ocis-config.json}"
+[[ -f "$WEB_UI_CONFIG_FILE" ]] && SERVER_ENV[WEB_UI_CONFIG_FILE]="$WEB_UI_CONFIG_FILE"
+FONT_PATH="${REPO_ROOT}/tests/config/ci/NotoSans.ttf"
+if [[ -f "$FONT_PATH" ]]; then
+  FONTMAP=$(mktemp /tmp/fontsMap-XXXXXX.json)
+  echo "{\"defaultFont\": \"${FONT_PATH}\"}" > "$FONTMAP"
+  SERVER_ENV[THUMBNAILS_TXT_FONTMAP_FILE]="$FONTMAP"
+fi
+
 # Antivirus
 if [[ "${ANTIVIRUS_ENABLED:-false}" == "true" ]]; then
   SERVER_ENV[ANTIVIRUS_SCANNER_TYPE]="clamav"
@@ -171,13 +177,15 @@ fi
 # base64-encodes values so embedded newlines/NULs can't collide with the delimiter;
 # written to a file, not $(), since bash variables can't hold embedded NUL bytes.
 if [[ -n "${EXTRA_SERVER_ENV:-}" && "${EXTRA_SERVER_ENV}" != "{}" ]]; then
-  EXTRA_ENV_FILE="$(mktemp)"
-  if ! jq -j 'to_entries[] | .key + "=" + (.value | tostring | @base64) + "\u0000"' \
-       <<< "$EXTRA_SERVER_ENV" > "$EXTRA_ENV_FILE"; then
-    echo "::error::extra-server-env is not valid JSON: ${EXTRA_SERVER_ENV}" >&2
-    rm -f "$EXTRA_ENV_FILE"
+  # The value is deliberately never echoed (here or via jq's stderr): it may embed secrets,
+  # and Actions masks only exact secret values, not strings composed from them.
+  if ! jq -e 'type == "object"' <<< "$EXTRA_SERVER_ENV" >/dev/null 2>&1; then
+    echo "::error::extra-server-env must be a valid JSON object" >&2
     exit 1
   fi
+  EXTRA_ENV_FILE="$(mktemp)"
+  jq -j 'to_entries[] | .key + "=" + (.value | tostring | @base64) + "\u0000"' \
+    <<< "$EXTRA_SERVER_ENV" > "$EXTRA_ENV_FILE"
   while IFS= read -r -d '' entry; do
     key="${entry%%=*}"
     val="$(printf '%s' "${entry#*=}" | base64 -d)"
