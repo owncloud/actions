@@ -163,14 +163,14 @@ runs:
     # -------------------------------------------------------------------------
     - name: Download oCIS binary artifact
       if: inputs.ocis-binary-artifact != ''
-      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
       with:
         name: ${{ inputs.ocis-binary-artifact }}
         path: ocis/bin
 
     - name: Download ociswrapper artifact
       if: inputs.ociswrapper-artifact != '' && inputs.wrapper != 'false' && inputs.keycloak != 'true'
-      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
       with:
         name: ${{ inputs.ociswrapper-artifact }}
         path: ${{ runner.temp }}/ociswrapper-artifact
@@ -605,9 +605,12 @@ runs:
         if [[ -f "$CERT" ]]; then
           sudo cp "$CERT" "/usr/local/share/ca-certificates/ocis-${DEBUG_PORT_OFFSET}.crt"
           sudo update-ca-certificates
+          echo "OCIS_CERT=$CERT" >> "$GITHUB_ENV"
+          echo "ocis-cert=$CERT" >> "$GITHUB_OUTPUT"
+        else
+          # Not exported: a path to a missing file would surface later as an opaque TLS error in the consumer
+          echo "::warning::oCIS TLS cert not found at ${CERT}; OCIS_CERT and the ocis-cert output are not set" >&2
         fi
-        echo "OCIS_CERT=$CERT" >> "$GITHUB_ENV"
-        echo "ocis-cert=$CERT" >> "$GITHUB_OUTPUT"
 
     # -------------------------------------------------------------------------
     # 12. Start fakeoffice (non-cs3-wopi path) + wait for all discovery endpoints
