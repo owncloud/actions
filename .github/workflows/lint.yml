@@ -28,6 +28,19 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Run root guard action
+        id: root-guard
+        uses: ./ # zizmor: ignore[self-repository] must stay ./ for actionlint's local-action resolution
+        continue-on-error: true
+
+      - name: Assert root guard action failed loudly
+        if: steps.root-guard.outcome != 'failure'
+        env:
+          ROOT_GUARD_OUTCOME: ${{ steps.root-guard.outcome }}
+        run: |
+          echo "::error::Root guard action.yml did not fail as expected (outcome: ${ROOT_GUARD_OUTCOME})"
+          exit 1
+
       - name: Lint workflows and action metadata
         uses: raven-actions/actionlint@b2c081142d48083ced1b35912160cab58b91b816 # v2.3.0
         with:
@@ -40,3 +53,8 @@ jobs:
 
       - name: Lint YAML
         run: yamllint .
+
+      - name: Lint shell scripts
+        # actionlint doesn't look inside a composite action's steps:, so this is
+        # the only CI coverage for the actual logic in ocis-setup/scripts/*.sh.
+        run: shellcheck ocis-setup/scripts/*.sh
